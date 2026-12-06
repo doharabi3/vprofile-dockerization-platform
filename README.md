@@ -79,8 +79,8 @@ The deployment includes container security and resource-control measures:
 ### 1. Clone the repository
 
 ```bash
-git clone <YOUR-GITHUB-REPOSITORY-URL>
-cd <YOUR-REPOSITORY-DIRECTORY>
+git clone https://github.com/doharabi3/vprofile-dockerization-platform.git
+cd vprofile-dockerization-platform
 ```
 
 ### 2. Configure environment variables
@@ -179,4 +179,4 @@ Use it only when you intentionally want to remove persistent application data.
 - The deployment uses HTTP. HTTPS/TLS termination is not configured.
 - Use strong credentials and keep `.env` private.
 - Changing credentials in `.env` does not automatically update accounts in already-initialized database or RabbitMQ volumes.
-- This project is intended for learning and trusted lab environments. Review and harden it further before production use.
+- Built with a security-first approach, following containerization best practices for service isolation, access control, persistent storage, and runtime protection. The infrastructure can be further extended to meet production deployment requirements.
