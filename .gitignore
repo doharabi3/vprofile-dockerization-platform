@@ -1,0 +1,28 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Build artifacts
+target/
+**/target/
+
+# Logs
+*.log
+logs/
+
+# Backups and archives
+backups/
+*.bak
+*.backup
+*.zip
+
+# IDE files
+.idea/
+.vscode/
+*.iml
+
+# OS files
+.DS_Store
+Thumbs.db
+src/main/resources/db_backup.sql

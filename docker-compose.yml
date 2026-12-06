@@ -1,0 +1,298 @@
+# Docker Compose reads values from the .env file beside this file.
+# ${VARIABLE:?message} stops deployment with a clear error if a required value is missing.
+# Each service is defined explicitly without YAML anchors or shared settings.
+
+name: enterprise-java
+services:
+  # NGINX: the only entry point exposed to the host
+  nginx:
+    # Restart automatically when the process exits, unless manually stopped
+    restart: unless-stopped
+
+    # Restrict filesystem writes and prevent privilege escalation
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # Limit log size and rotate log files
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    build: ./nginx
+    user: "101:101"
+    ports:
+      - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:8080"
+    networks:
+      - "frontend"
+    depends_on:
+      tomcat:
+        condition: service_healthy
+    # Temporary memory-backed storage; uid/gid set ownership and mode sets permissions
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=32m,mode=1777"
+    # Limit memory, CPU usage and process count
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    # Check readiness before starting dependent services
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+      test:
+        - "CMD"
+        - "wget"
+        - "-q"
+        - "-O"
+        - "/dev/null"
+        - "http://127.0.0.1:8080/nginx-health"
+
+  # Tomcat: runs the Java application and connects to backend services
+  tomcat:
+    # Restart automatically when the process exits, unless manually stopped
+    restart: unless-stopped
+
+    # Restrict filesystem writes and prevent privilege escalation
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # Limit log size and rotate log files
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    build:
+      context: .
+      dockerfile: tomcat/Dockerfile
+    user: "10001:10001"
+    networks:
+      - "frontend"
+      - "backend"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      memcached:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: "-Xms128m -Xmx512m -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/urandom"
+      DB_HOST: mariadb
+      DB_NAME: ${DB_NAME:?Set DB_NAME in .env}
+      DB_USER: ${DB_USER:?Set DB_USER in .env}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      CACHE_HOST: memcached
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+    volumes:
+      - uploads:/usr/local/tomcat/tmpFiles
+      # External runtime configuration; the original src directory is unchanged.
+      - type: bind
+        source: ./tomcat/application.properties
+        target: /usr/local/tomcat/webapps/ROOT/WEB-INF/classes/application.properties
+        read_only: true
+        bind:
+          create_host_path: false
+    # Temporary memory-backed storage; uid/gid set ownership and mode sets permissions
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+      - /usr/local/tomcat/temp:rw,nosuid,size=32m,uid=10001,gid=10001,mode=0700
+      - /usr/local/tomcat/work:rw,nosuid,size=64m,uid=10001,gid=10001,mode=0700
+      - /usr/local/tomcat/logs:rw,noexec,nosuid,size=32m,uid=10001,gid=10001,mode=0700
+    # Limit memory, CPU usage and process count
+    mem_limit: 896m
+    cpus: 1.0
+    pids_limit: 256
+    # Check readiness before starting dependent services
+    healthcheck:
+      interval: 20s
+      timeout: 30s
+      retries: 10
+      start_period: 90s
+      test:
+        - "CMD"
+        - "curl"
+        - "-fsS"
+        - "--max-time"
+        - "25"
+        - "http://127.0.0.1:8080/login"
+
+  # MariaDB: database with no published host port
+  mariadb:
+    # Restart automatically when the process exits, unless manually stopped
+    restart: unless-stopped
+
+    # Restrict filesystem writes and prevent privilege escalation
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # Limit log size and rotate log files
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    build:
+      context: .
+      dockerfile: mariadb/Dockerfile
+    user: "mysql"
+    networks:
+      - "backend"
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:?Set DB_NAME in .env}
+      MARIADB_USER: ${DB_USER:?Set DB_USER in .env}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
+      MARIADB_ROOT_HOST: localhost
+    volumes:
+      - db_data:/var/lib/mysql
+    # Temporary memory-backed storage; uid/gid set ownership and mode sets permissions
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+      - /run/mysqld:rw,nosuid,size=16m,uid=999,gid=999,mode=0755
+    # Limit memory, CPU usage and process count
+    mem_limit: 512m
+    cpus: 0.75
+    pids_limit: 128
+    # Check readiness before starting dependent services
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+      test:
+        - "CMD"
+        - "healthcheck.sh"
+        - "--connect"
+        - "--innodb_initialized"
+
+  # Memcached: temporary in-memory cache with no persistent storage
+  memcached:
+    # Restart automatically when the process exits, unless manually stopped
+    restart: unless-stopped
+
+    # Restrict filesystem writes and prevent privilege escalation
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # Limit log size and rotate log files
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    build: ./memcached
+    user: "memcache"
+    networks:
+      - "backend"
+    command:
+      - "memcached"
+      - "-m"
+      - "64"
+      - "-c"
+      - "256"
+      - "-t"
+      - "2"
+      - "-U"
+      - "0"
+    # Temporary memory-backed storage; uid/gid set ownership and mode sets permissions
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=8m,mode=1777"
+    # Limit memory, CPU usage and process count
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 32
+    # Check readiness before starting dependent services
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+      test:
+        - "CMD-SHELL"
+        - "printf 'version\r\nquit\r\n' | nc -w 2 127.0.0.1 11211 | grep -q '^VERSION '"
+
+  # RabbitMQ: message broker with persistent storage
+  rabbitmq:
+    # Restart automatically when the process exits, unless manually stopped
+    restart: unless-stopped
+
+    # Restrict filesystem writes and prevent privilege escalation
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # Limit log size and rotate log files
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    build: ./rabbitmq
+    user: "rabbitmq"
+    hostname: rabbitmq
+    networks:
+      - "backend"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+      RABBITMQ_NODENAME: rabbit@rabbitmq
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S 2:2"
+      # Limit Erlang threads used by health checks and command-line tools.
+      RABBITMQ_CTL_ERL_ARGS: "+S 2:2 +SDcpu 1 +SDio 1 +A 4"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    # Temporary memory-backed storage; uid/gid set ownership and mode sets permissions
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m,mode=1777
+      - /run/rabbitmq:rw,noexec,nosuid,size=16m,uid=999,gid=999,mode=0700
+    # Limit memory, CPU usage and process count
+    mem_limit: 512m
+    cpus: 0.75
+    pids_limit: 256
+    # Check readiness before starting dependent services
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+      test:
+        - "CMD-SHELL"
+        - "rabbitmq-diagnostics -q ping && rabbitmq-diagnostics -q check_port_connectivity"
+
+# Frontend network for the proxy and application; internal network for backend services
+networks:
+  frontend:
+    driver: bridge
+  backend:
+    driver: bridge
+    internal: true
+
+# Named volumes preserve data when containers are removed and recreated
+volumes:
+  db_data:
+  rabbitmq_data:
+  uploads:
